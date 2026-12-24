@@ -8,6 +8,7 @@ import (
 	"github.com/crewjam/saml/samlsp"
 
 	"github.com/ThisIsQasim/token-auth-proxy/internal/config"
+	"github.com/ThisIsQasim/token-auth-proxy/pkg/jwtverify"
 )
 
 // principal is the authenticated identity an ACL rule is matched against.
@@ -27,8 +28,8 @@ func basicPrincipal(username string) *principal {
 	return &principal{mode: config.ACLModeBasic, username: username}
 }
 
-func jwtPrincipal(src config.JWTSource, claims map[string]any) *principal {
-	return &principal{mode: config.ACLModeJWT, source: src.Name, claims: claims}
+func jwtPrincipal(source string, claims map[string]any) *principal {
+	return &principal{mode: config.ACLModeJWT, source: source, claims: claims}
 }
 
 func samlPrincipal(s samlsp.Session) *principal {
@@ -151,43 +152,7 @@ func principalMatches(pr config.ACLPrincipal, p *principal) bool {
 	if pr.Username != "" && pr.Username != p.username {
 		return false
 	}
-	for name, want := range pr.Claims {
-		if !claimContains(p.claims[name], want) {
-			return false
-		}
-	}
-	return true
-}
-
-// claimContains reports whether claim equals want, or is an array with an
-// element equal to want. Non-string scalars (bool, number) compare by
-// their printed form, so a rule can say "true" or "42".
-func claimContains(claim any, want string) bool {
-	switch c := claim.(type) {
-	case nil:
-		return false
-	case []any:
-		for _, v := range c {
-			if scalarEquals(v, want) {
-				return true
-			}
-		}
-		return false
-	case []string:
-		for _, v := range c {
-			if v == want {
-				return true
-			}
-		}
-		return false
-	default:
-		return scalarEquals(c, want)
-	}
-}
-
-func scalarEquals(v any, want string) bool {
-	s, ok := scalarString(v)
-	return ok && s == want
+	return jwtverify.ClaimsMatch(p.claims, pr.Claims)
 }
 
 // rejectForbidden writes a minimal 403 for an authenticated request no

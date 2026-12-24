@@ -1,4 +1,4 @@
-package authn
+package jwtverify
 
 import (
 	"encoding/json"
@@ -8,19 +8,21 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/ThisIsQasim/token-auth-proxy/pkg/jwtverify/jwtverifytest"
 )
 
 func TestFetchJWKSURI_HappyPath(t *testing.T) {
-	idp := NewTestIDP(t)
+	idp := jwtverifytest.NewTestIDP(t)
 
-	uri, err := fetchJWKSURI(t.Context(), http.DefaultClient, idp.DiscoveryURL, idp.Issuer)
+	uri, err := FetchJWKSURI(t.Context(), http.DefaultClient, idp.DiscoveryURL, idp.Issuer)
 	require.NoError(t, err)
 	assert.Equal(t, idp.JWKSURL, uri)
 	assert.Equal(t, 1, idp.DiscoveryHits())
 
-	// A second fetch hits the endpoint again — fetchJWKSURI itself does
+	// A second fetch hits the endpoint again — FetchJWKSURI itself does
 	// no caching, that's the Registry's job (see jwks_test.go).
-	_, err = fetchJWKSURI(t.Context(), http.DefaultClient, idp.DiscoveryURL, idp.Issuer)
+	_, err = FetchJWKSURI(t.Context(), http.DefaultClient, idp.DiscoveryURL, idp.Issuer)
 	require.NoError(t, err)
 	assert.Equal(t, 2, idp.DiscoveryHits())
 }
@@ -31,7 +33,7 @@ func TestFetchJWKSURI_NonOKStatus(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, err := fetchJWKSURI(t.Context(), http.DefaultClient, srv.URL, "https://issuer.example.com")
+	_, err := FetchJWKSURI(t.Context(), http.DefaultClient, srv.URL, "https://issuer.example.com")
 	require.Error(t, err)
 }
 
@@ -41,7 +43,7 @@ func TestFetchJWKSURI_NonJSON(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, err := fetchJWKSURI(t.Context(), http.DefaultClient, srv.URL, "https://issuer.example.com")
+	_, err := FetchJWKSURI(t.Context(), http.DefaultClient, srv.URL, "https://issuer.example.com")
 	require.Error(t, err)
 }
 
@@ -51,7 +53,7 @@ func TestFetchJWKSURI_MissingJWKSURI(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, err := fetchJWKSURI(t.Context(), http.DefaultClient, srv.URL, "https://issuer.example.com")
+	_, err := FetchJWKSURI(t.Context(), http.DefaultClient, srv.URL, "https://issuer.example.com")
 	require.Error(t, err)
 }
 
@@ -66,16 +68,16 @@ func TestFetchJWKSURI_InvalidJWKSURI(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			_, err := fetchJWKSURI(t.Context(), http.DefaultClient, srv.URL, "https://issuer.example.com")
+			_, err := FetchJWKSURI(t.Context(), http.DefaultClient, srv.URL, "https://issuer.example.com")
 			require.Error(t, err)
 		})
 	}
 }
 
 func TestFetchJWKSURI_IssuerMismatchRejected(t *testing.T) {
-	idp := NewTestIDP(t, WithIssuer("https://actual-issuer.example.com"))
+	idp := jwtverifytest.NewTestIDP(t, jwtverifytest.WithIssuer("https://actual-issuer.example.com"))
 
-	_, err := fetchJWKSURI(t.Context(), http.DefaultClient, idp.DiscoveryURL, "https://configured-issuer.example.com")
+	_, err := FetchJWKSURI(t.Context(), http.DefaultClient, idp.DiscoveryURL, "https://configured-issuer.example.com")
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "issuer")
 }

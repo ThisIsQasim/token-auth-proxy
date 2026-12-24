@@ -58,7 +58,7 @@ const (
 const maxBasicCredentialLen = 1024
 
 // maxLoggedUsernameLen bounds how much of an attacker-controlled
-// username reaches a log field, mirroring maxLoggedIssuerLen.
+// username reaches a log field, as jwtverify bounds a logged issuer.
 const maxLoggedUsernameLen = 128
 
 // basicVerifyTimeout is how long a request will wait for a bcrypt slot

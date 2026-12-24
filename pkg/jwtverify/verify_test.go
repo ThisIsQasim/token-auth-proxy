@@ -1,6 +1,8 @@
-package authn
+package jwtverify
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"testing"
 	"time"
@@ -10,13 +12,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ThisIsQasim/token-auth-proxy/internal/config"
+	"github.com/ThisIsQasim/token-auth-proxy/pkg/jwtverify/jwtverifytest"
 )
 
-// validJWTSource returns a JWTSource wired to idp's JWKS endpoint,
+// validJWTSource returns a Source wired to idp's JWKS endpoint,
 // already defaulted (algorithms/credentials filled in).
-func validJWTSource(idp *TestIDP) config.JWTSource {
-	j := config.JWTSource{
+func validJWTSource(idp *jwtverifytest.TestIDP) Source {
+	j := Source{
 		Issuer:  idp.Issuer,
 		JWKSURL: idp.JWKSURL,
 	}
@@ -25,9 +27,9 @@ func validJWTSource(idp *TestIDP) config.JWTSource {
 
 // keyfuncFor is a minimal, no-caching jwt.Keyfunc that always resolves
 // via idp's currently-served public key set — enough for verify_test.go
-// and discovery_test.go, which are testing verify()/discovery in
+// and discovery_test.go, which are testing Verify/discovery in
 // isolation, not the Registry's caching/lifecycle (that's jwks_test.go).
-func keyfuncFor(t *testing.T, idp *TestIDP) jwt.Keyfunc {
+func keyfuncFor(t *testing.T, idp *jwtverifytest.TestIDP) jwt.Keyfunc {
 	t.Helper()
 	kf, err := keyfunc.NewDefaultCtx(t.Context(), []string{idp.JWKSURL})
 	require.NoError(t, err)
@@ -37,14 +39,14 @@ func keyfuncFor(t *testing.T, idp *TestIDP) jwt.Keyfunc {
 func TestVerify_ValidToken(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		opts []IDPOption
+		opts []jwtverifytest.IDPOption
 		algs []string
 	}{
 		{name: "RS256", opts: nil, algs: []string{"RS256"}},
-		{name: "ES256", opts: []IDPOption{WithES256()}, algs: []string{"ES256"}},
+		{name: "ES256", opts: []jwtverifytest.IDPOption{jwtverifytest.WithES256()}, algs: []string{"ES256"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			idp := NewTestIDP(t, tc.opts...)
+			idp := jwtverifytest.NewTestIDP(t, tc.opts...)
 			src := validJWTSource(idp)
 			src.Algorithms = tc.algs
 
@@ -53,7 +55,7 @@ func TestVerify_ValidToken(t *testing.T) {
 				ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
 			})
 
-			claims, err := verify(raw, src, keyfuncFor(t, idp))
+			claims, err := Verify(raw, src, keyfuncFor(t, idp))
 			require.NoError(t, err)
 			iss, err := claims.GetIssuer()
 			require.NoError(t, err)
@@ -71,7 +73,7 @@ func TestVerify_ValidToken(t *testing.T) {
 // verifier would otherwise accept if it naively trusted the token's own
 // alg header) must be rejected.
 func TestVerify_AlgorithmConfusion(t *testing.T) {
-	idp := NewTestIDP(t) // RS256
+	idp := jwtverifytest.NewTestIDP(t) // RS256
 	src := validJWTSource(idp)
 	src.Algorithms = []string{"RS256"}
 
@@ -82,7 +84,7 @@ func TestVerify_AlgorithmConfusion(t *testing.T) {
 	// trusted the token's own alg header would treat the RSA public key
 	// as a valid HMAC key and accept it. WithValidMethods must reject
 	// this outright, before any key material is even consulted.
-	der, err := x509.MarshalPKIXPublicKey(idp.publicKey())
+	der, err := x509.MarshalPKIXPublicKey(idp.PublicKey())
 	require.NoError(t, err)
 
 	raw := idp.SignWith(t, jwt.SigningMethodHS256, der, jwt.RegisteredClaims{
@@ -90,13 +92,13 @@ func TestVerify_AlgorithmConfusion(t *testing.T) {
 		ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
 	})
 
-	_, err = verify(raw, src, keyfuncFor(t, idp))
+	_, err = Verify(raw, src, keyfuncFor(t, idp))
 	require.Error(t, err)
-	assert.Equal(t, reasonBadSignature, classify(err))
+	assert.Equal(t, ReasonBadSignature, Classify(err))
 }
 
 func TestVerify_AlgNoneRejected(t *testing.T) {
-	idp := NewTestIDP(t)
+	idp := jwtverifytest.NewTestIDP(t)
 	src := validJWTSource(idp)
 	src.Algorithms = []string{"RS256"}
 
@@ -105,13 +107,13 @@ func TestVerify_AlgNoneRejected(t *testing.T) {
 		ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
 	})
 
-	_, err := verify(raw, src, keyfuncFor(t, idp))
+	_, err := Verify(raw, src, keyfuncFor(t, idp))
 	require.Error(t, err)
-	assert.Equal(t, reasonBadSignature, classify(err))
+	assert.Equal(t, ReasonBadSignature, Classify(err))
 }
 
 func TestVerify_Expiry(t *testing.T) {
-	idp := NewTestIDP(t)
+	idp := jwtverifytest.NewTestIDP(t)
 	src := validJWTSource(idp)
 	src.Algorithms = []string{"RS256"}
 	src.ClockSkew = 30 * time.Second
@@ -121,9 +123,9 @@ func TestVerify_Expiry(t *testing.T) {
 			Issuer:    idp.Issuer,
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(-2 * src.ClockSkew)),
 		})
-		_, err := verify(raw, src, keyfuncFor(t, idp))
+		_, err := Verify(raw, src, keyfuncFor(t, idp))
 		require.Error(t, err)
-		assert.Equal(t, reasonExpired, classify(err))
+		assert.Equal(t, ReasonExpired, Classify(err))
 	})
 
 	t.Run("expired within leeway is accepted", func(t *testing.T) {
@@ -131,19 +133,19 @@ func TestVerify_Expiry(t *testing.T) {
 			Issuer:    idp.Issuer,
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(-src.ClockSkew / 2)),
 		})
-		_, err := verify(raw, src, keyfuncFor(t, idp))
+		_, err := Verify(raw, src, keyfuncFor(t, idp))
 		assert.NoError(t, err)
 	})
 
 	t.Run("missing exp is rejected (WithExpirationRequired)", func(t *testing.T) {
 		raw := idp.Sign(t, jwt.RegisteredClaims{Issuer: idp.Issuer})
-		_, err := verify(raw, src, keyfuncFor(t, idp))
+		_, err := Verify(raw, src, keyfuncFor(t, idp))
 		require.Error(t, err)
 	})
 }
 
 func TestVerify_NotBeforeInFuture(t *testing.T) {
-	idp := NewTestIDP(t)
+	idp := jwtverifytest.NewTestIDP(t)
 	src := validJWTSource(idp)
 	src.Algorithms = []string{"RS256"}
 	src.ClockSkew = 30 * time.Second
@@ -154,51 +156,51 @@ func TestVerify_NotBeforeInFuture(t *testing.T) {
 		NotBefore: jwt.NewNumericDate(time.Now().Add(2 * src.ClockSkew)),
 	})
 
-	_, err := verify(raw, src, keyfuncFor(t, idp))
+	_, err := Verify(raw, src, keyfuncFor(t, idp))
 	require.Error(t, err)
-	assert.Equal(t, reasonNotYetValid, classify(err))
+	assert.Equal(t, ReasonNotYetValid, Classify(err))
 }
 
 func TestVerify_WrongSigningKey(t *testing.T) {
-	idp := NewTestIDP(t)
+	idp := jwtverifytest.NewTestIDP(t)
 	src := validJWTSource(idp)
 	src.Algorithms = []string{"RS256"}
 
 	// A genuinely different keypair, deliberately kept under idp's same
 	// kid — isolates "signature verification fails" (key lookup
 	// succeeds, the bytes just don't match) from TestVerify_UnknownKID
-	// (lookup itself fails). fresh=true bypasses the process-wide
-	// shared-key cache so this key is provably not idp's own.
-	wrongKey := newKeypair(t, idp.KID, false, true)
+	// (lookup itself fails).
+	wrongKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
 
-	raw := idp.SignWith(t, wrongKey.method, wrongKey.priv, jwt.RegisteredClaims{
+	raw := idp.SignWith(t, jwt.SigningMethodRS256, wrongKey, jwt.RegisteredClaims{
 		Issuer:    idp.Issuer,
 		ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
 	})
 
-	_, err := verify(raw, src, keyfuncFor(t, idp))
+	_, err = Verify(raw, src, keyfuncFor(t, idp))
 	require.Error(t, err)
-	assert.Equal(t, reasonBadSignature, classify(err))
+	assert.Equal(t, ReasonBadSignature, Classify(err))
 }
 
 func TestVerify_UnknownKID(t *testing.T) {
-	idp := NewTestIDP(t)
+	idp := jwtverifytest.NewTestIDP(t)
 	src := validJWTSource(idp)
 	src.Algorithms = []string{"RS256"}
 
-	other := NewTestIDP(t, WithKID("some-other-kid"))
+	other := jwtverifytest.NewTestIDP(t, jwtverifytest.WithKID("some-other-kid"))
 	raw := other.Sign(t, jwt.RegisteredClaims{
 		Issuer:    idp.Issuer,
 		ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
 	})
 
-	_, err := verify(raw, src, keyfuncFor(t, idp))
+	_, err := Verify(raw, src, keyfuncFor(t, idp))
 	require.Error(t, err)
-	assert.NotPanics(t, func() { classify(err) })
+	assert.NotPanics(t, func() { Classify(err) })
 }
 
 func TestVerify_Audience(t *testing.T) {
-	idp := NewTestIDP(t)
+	idp := jwtverifytest.NewTestIDP(t)
 	src := validJWTSource(idp)
 	src.Algorithms = []string{"RS256"}
 
@@ -207,7 +209,7 @@ func TestVerify_Audience(t *testing.T) {
 			Issuer:    idp.Issuer,
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
 		})
-		_, err := verify(raw, src, keyfuncFor(t, idp))
+		_, err := Verify(raw, src, keyfuncFor(t, idp))
 		assert.NoError(t, err)
 	})
 
@@ -220,7 +222,7 @@ func TestVerify_Audience(t *testing.T) {
 			Audience:  jwt.ClaimStrings{"y", "x"},
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
 		})
-		_, err := verify(raw, restricted, keyfuncFor(t, idp))
+		_, err := Verify(raw, restricted, keyfuncFor(t, idp))
 		assert.NoError(t, err)
 	})
 
@@ -230,9 +232,9 @@ func TestVerify_Audience(t *testing.T) {
 			Audience:  jwt.ClaimStrings{"y"},
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
 		})
-		_, err := verify(raw, restricted, keyfuncFor(t, idp))
+		_, err := Verify(raw, restricted, keyfuncFor(t, idp))
 		require.Error(t, err)
-		assert.Equal(t, reasonBadAudience, classify(err))
+		assert.Equal(t, ReasonBadAudience, Classify(err))
 	})
 
 	t.Run("audience restricted but token has no aud claim at all: rejected", func(t *testing.T) {
@@ -240,19 +242,19 @@ func TestVerify_Audience(t *testing.T) {
 			Issuer:    idp.Issuer,
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
 		})
-		_, err := verify(raw, restricted, keyfuncFor(t, idp))
+		_, err := Verify(raw, restricted, keyfuncFor(t, idp))
 		require.Error(t, err)
 		// golang-jwt reports a missing-but-required claim as
-		// ErrTokenRequiredClaimMissing (folded into reasonInvalidClaims
-		// by classify), distinct from ErrTokenInvalidAudience which is
+		// ErrTokenRequiredClaimMissing (folded into ReasonInvalidClaims
+		// by Classify), distinct from ErrTokenInvalidAudience which is
 		// only for "present but doesn't match" — see verifyAudience in
 		// golang-jwt's validator.go.
-		assert.Equal(t, reasonInvalidClaims, classify(err))
+		assert.Equal(t, ReasonInvalidClaims, Classify(err))
 	})
 }
 
 func TestVerify_IssuerMismatch(t *testing.T) {
-	idp := NewTestIDP(t)
+	idp := jwtverifytest.NewTestIDP(t)
 	src := validJWTSource(idp)
 	src.Issuer = "https://configured-issuer.example.com" // deliberately different
 	src.Algorithms = []string{"RS256"}
@@ -262,24 +264,24 @@ func TestVerify_IssuerMismatch(t *testing.T) {
 		ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
 	})
 
-	_, err := verify(raw, src, keyfuncFor(t, idp))
+	_, err := Verify(raw, src, keyfuncFor(t, idp))
 	require.Error(t, err)
-	assert.Equal(t, reasonBadIssuer, classify(err))
+	assert.Equal(t, ReasonBadIssuer, Classify(err))
 }
 
 func TestUnverifiedIssuer(t *testing.T) {
-	idp := NewTestIDP(t)
+	idp := jwtverifytest.NewTestIDP(t)
 	raw := idp.Sign(t, jwt.RegisteredClaims{
 		Issuer:    idp.Issuer,
 		ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
 	})
 
-	iss, err := unverifiedIssuer(raw)
+	iss, err := UnverifiedIssuer(raw)
 	require.NoError(t, err)
 	assert.Equal(t, idp.Issuer, iss)
 }
 
 func TestUnverifiedIssuer_MalformedToken(t *testing.T) {
-	_, err := unverifiedIssuer("not-a-jwt")
+	_, err := UnverifiedIssuer("not-a-jwt")
 	require.Error(t, err)
 }

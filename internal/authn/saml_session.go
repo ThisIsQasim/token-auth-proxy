@@ -13,8 +13,8 @@ import (
 // session cookie and the short-lived request-tracking cookie.
 // Symmetric deliberately: SessionSigningKeyEnv names an env var holding
 // a shared secret, and unlike a JWT source there is no remote key
-// material in play — see allowedAlgorithms' "no HS*" rationale in
-// internal/config/auth.go for why JWT sources and this are opposite.
+// material in play — see jwtverify's allowedAlgorithms "no HS*" rationale
+// (pkg/jwtverify/source.go) for why JWT sources and this are opposite.
 const samlSessionAlg = "HS256"
 
 // samlSessionIndexAttr is the attribute key AuthnStatements' SessionIndex
@@ -25,7 +25,7 @@ const samlSessionIndexAttr = "SessionIndex"
 
 // samlSessionClaims is the JWT claims shape for a SAML session cookie —
 // modeled on samlsp.JWTSessionClaims (samlsp/session_jwt.go) but with
-// golang-jwt/jwt/v5 RegisteredClaims (matching verify.go, the JWT
+// golang-jwt/jwt/v5 RegisteredClaims (matching jwtverify.Verify, the JWT
 // pass's own codec) and a symmetric signature (see samlSessionCodec).
 type samlSessionClaims struct {
 	jwt.RegisteredClaims

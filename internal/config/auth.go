@@ -9,14 +9,16 @@ import (
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
+
+	"github.com/ThisIsQasim/token-auth-proxy/pkg/jwtverify"
 )
 
 // Defaults for fields left zero-valued in a JWTSource or SAMLSource.
 const (
-	defaultJWKSCacheTTL        = 5 * time.Minute  // matches Envoy jwt_authn's cache_duration default
-	defaultClockSkew           = 60 * time.Second // matches Envoy jwt_authn's clock_skew default
-	defaultSessionDuration     = 12 * time.Hour   // typical enterprise SSO session length
-	defaultIDPMetadataCacheTTL = 1 * time.Hour    // SAML IdP metadata (signing certs) rotates far less often than JWKS
+	defaultJWKSCacheTTL        = jwtverify.DefaultJWKSCacheTTL
+	defaultClockSkew           = jwtverify.DefaultClockSkew
+	defaultSessionDuration     = 12 * time.Hour // typical enterprise SSO session length
+	defaultIDPMetadataCacheTTL = 1 * time.Hour  // SAML IdP metadata (signing certs) rotates far less often than JWKS
 )
 
 // minSessionSigningKeyLen is the shortest secret accepted for the HS256
@@ -26,24 +28,13 @@ const (
 const minSessionSigningKeyLen = 32
 
 // defaultAlgorithm is used when a JWTSource doesn't list any Algorithms.
-const defaultAlgorithm = "RS256"
+const defaultAlgorithm = jwtverify.DefaultAlgorithm
 
 // defaultBasicRealm is the realm advertised in the WWW-Authenticate
 // challenge when a BasicSource doesn't name one. It's user-visible — a
 // browser prints it verbatim in its login dialog — which is exactly why
 // the field exists to be overridden.
 const defaultBasicRealm = "restricted"
-
-// allowedAlgorithms is the set of JWT signing algorithms a source may
-// configure. No HS* (no shared-secret support for JWT sources, since
-// key material only ever comes from a JWKS/OIDC discovery URL — there's
-// nothing to share a secret with); "none" is never valid regardless of
-// what's fetched.
-var allowedAlgorithms = map[string]bool{
-	"RS256": true, "RS384": true, "RS512": true,
-	"ES256": true, "ES384": true, "ES512": true,
-	"PS256": true, "PS384": true, "PS512": true,
-}
 
 // allowedCredentialLocations is the set of places a JWTSource's
 // Credentials entries may look for a token in an incoming request.
@@ -439,7 +430,7 @@ type JWTSource struct {
 	// reload. A bare path field would do neither.
 	CACert string `yaml:"ca_cert,omitempty"`
 
-	Algorithms   []string      `yaml:"algorithms,omitempty"`     // defaults to ["RS256"]; every entry must be in allowedAlgorithms; always authoritative regardless of what a fetched key claims about itself (RFC 8725 §3.1)
+	Algorithms   []string      `yaml:"algorithms,omitempty"`     // defaults to ["RS256"]; every entry must pass jwtverify.AllowedAlgorithm; always authoritative regardless of what a fetched key claims about itself (RFC 8725 §3.1)
 	JWKSCacheTTL time.Duration `yaml:"jwks_cache_ttl,omitempty"` // defaults to defaultJWKSCacheTTL
 	ClockSkew    time.Duration `yaml:"clock_skew,omitempty"`     // defaults to defaultClockSkew
 
@@ -541,6 +532,22 @@ const (
 	// TokenAuthPost sends the client secret in the form body.
 	TokenAuthPost = "client_secret_post"
 )
+
+// Verifier is the source as jwtverify checks its tokens. Keys stays nil:
+// the caller supplies in-process keys for a Local source.
+func (j JWTSource) Verifier() jwtverify.Source {
+	return jwtverify.Source{
+		Name:             j.Name,
+		Issuer:           j.Issuer,
+		Audiences:        j.Audiences,
+		JWKSURL:          j.JWKSURL,
+		OIDCDiscoveryURL: j.OIDCDiscoveryURL,
+		CACert:           j.CACert,
+		Algorithms:       j.Algorithms,
+		JWKSCacheTTL:     j.JWKSCacheTTL,
+		ClockSkew:        j.ClockSkew,
+	}
+}
 
 // LoginEnabled reports whether browser login is configured for j.
 func (j JWTSource) LoginEnabled() bool {
@@ -722,49 +729,9 @@ func (j *JWTSource) applyDefaults() {
 // applyDefaults has already run, so Algorithms and Credentials are
 // never empty here.
 func (j *JWTSource) validate() error {
-	if j.Issuer == "" {
-		return fmt.Errorf("issuer is required")
-	}
-
-	if j.JWKSURL == "" && j.OIDCDiscoveryURL == "" {
-		return fmt.Errorf("one of jwks_url or oidc_discovery_url is required")
-	}
-	if j.JWKSURL != "" && j.OIDCDiscoveryURL != "" {
-		return fmt.Errorf("jwks_url and oidc_discovery_url are mutually exclusive")
-	}
-	if j.JWKSURL != "" {
-		if _, err := parseAbsoluteHTTPURL("jwks_url", j.JWKSURL); err != nil {
-			return err
-		}
-	}
-	if j.OIDCDiscoveryURL != "" {
-		if _, err := parseAbsoluteHTTPURL("oidc_discovery_url", j.OIDCDiscoveryURL); err != nil {
-			return err
-		}
-	}
-
-	if j.CACert != "" {
-		if _, err := ParseCACertPool(j.CACert); err != nil {
-			return fmt.Errorf("ca_cert: %w", err)
-		}
-		// A CA bundle attached to an http:// endpoint is inert: no
-		// handshake ever happens, so the trust requirement the operator
-		// wrote down is silently not enforced. The checks above leave
-		// exactly one of the two URLs set, so naming the offending field
-		// is unambiguous.
-		endpoint, field := j.JWKSURL, "jwks_url"
-		if endpoint == "" {
-			endpoint, field = j.OIDCDiscoveryURL, "oidc_discovery_url"
-		}
-		if strings.HasPrefix(strings.ToLower(endpoint), "http://") {
-			return fmt.Errorf("ca_cert is set but %s is http://, so it would never be used; use https:// or remove ca_cert", field)
-		}
-	}
-
-	for _, alg := range j.Algorithms {
-		if !allowedAlgorithms[alg] {
-			return fmt.Errorf("algorithms: %q is not a supported algorithm", alg)
-		}
+	src := j.Verifier()
+	if err := src.Validate(); err != nil {
+		return err
 	}
 
 	for i, c := range j.Credentials {

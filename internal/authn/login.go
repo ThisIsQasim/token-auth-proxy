@@ -19,6 +19,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/ThisIsQasim/token-auth-proxy/internal/config"
+	"github.com/ThisIsQasim/token-auth-proxy/pkg/jwtverify"
 )
 
 const (
@@ -162,7 +163,7 @@ func (l *LoginRegistry) endpoints(ctx context.Context, src config.JWTSource) (*l
 func (l *LoginRegistry) fetchEndpoints(ctx context.Context, src config.JWTSource) (*loginEndpoints, error) {
 	client := &http.Client{Timeout: loginHTTPTimeout}
 	if src.CACert != "" {
-		c, err := newCACertClient(src.CACert)
+		c, err := jwtverify.NewTrustClient(src.CACert, jwtverify.KeyFetchTimeout)
 		if err != nil {
 			return nil, fmt.Errorf("build ca_cert trust roots: %w", err)
 		}
@@ -171,19 +172,19 @@ func (l *LoginRegistry) fetchEndpoints(ctx context.Context, src config.JWTSource
 
 	fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), loginHTTPTimeout)
 	defer cancel()
-	doc, err := fetchDiscovery(fetchCtx, client, src.OIDCDiscoveryURL, src.Issuer)
+	doc, err := jwtverify.FetchDiscovery(fetchCtx, client, src.OIDCDiscoveryURL, src.Issuer)
 	if err != nil {
 		client.CloseIdleConnections()
 		return nil, fmt.Errorf("resolve oidc discovery: %w", err)
 	}
 	for name, v := range map[string]string{"authorization_endpoint": doc.AuthorizationEndpoint, "token_endpoint": doc.TokenEndpoint} {
-		if err := validateAbsoluteHTTPURL(v); err != nil {
+		if err := jwtverify.CheckAbsoluteHTTPURL(v); err != nil {
 			client.CloseIdleConnections()
 			return nil, fmt.Errorf("discovery document %s: %w", name, err)
 		}
 	}
 	endSession := doc.EndSessionEndpoint
-	if validateAbsoluteHTTPURL(endSession) != nil {
+	if jwtverify.CheckAbsoluteHTTPURL(endSession) != nil {
 		endSession = ""
 	}
 	return &loginEndpoints{authURL: doc.AuthorizationEndpoint, tokenURL: doc.TokenEndpoint, endSessionURL: endSession, client: client, expires: l.now().Add(loginEndpointsTTL)}, nil
@@ -273,13 +274,14 @@ var errKeysUnavailable = errors.New("signing keys unavailable")
 // callback and the refresh path decide whether an ID token is usable as
 // a session.
 func (l *LoginRegistry) verifyIDToken(ctx context.Context, src config.JWTSource, raw string) (jwt.MapClaims, int, error) {
-	kf, err := l.jwt.Keyfunc(ctx, src)
+	vsrc := l.jwt.source(src)
+	kf, err := l.jwt.keys.Keyfunc(ctx, vsrc)
 	if err != nil {
 		return nil, 0, fmt.Errorf("%w: %w", errKeysUnavailable, err)
 	}
-	claims, err := verify(raw, src, kf)
+	claims, err := jwtverify.Verify(raw, vsrc, kf)
 	if err != nil {
-		return nil, 0, fmt.Errorf("id token: %s", classify(err))
+		return nil, 0, fmt.Errorf("id token: %s", jwtverify.Classify(err))
 	}
 	exp, err := claims.GetExpirationTime()
 	if err != nil || exp == nil {

@@ -15,7 +15,7 @@ import (
 )
 
 // maxIDPMetadataBytes caps how much of a SAML IdP metadata document this
-// proxy will read, mirroring discovery.go's maxDiscoveryBodyBytes.
+// proxy will read, mirroring jwtverify's maxDiscoveryBodyBytes.
 // samlsp.FetchMetadata does an unbounded io.ReadAll, which is why this
 // package fetches the document itself and only borrows
 // samlsp.ParseMetadata for the XML parsing.
@@ -27,7 +27,7 @@ const maxIDPMetadataBytes = 1 << 20 // 1 MiB
 //     handles both a bare <EntityDescriptor> and an <EntitiesDescriptor>
 //     wrapper (picking the first entry with an IDPSSODescriptor);
 //   - the document's entityID equals wantIssuer exactly — the SAML
-//     analog of fetchJWKSURI's issuer cross-check, and the one thing
+//     analog of jwtverify.FetchJWKSURI's issuer cross-check, and the one thing
 //     that stops a hijacked/misdirected metadata URL from silently
 //     re-pointing the SP at a different IdP;
 //   - it's structurally usable: at least one IDPSSODescriptor, at least

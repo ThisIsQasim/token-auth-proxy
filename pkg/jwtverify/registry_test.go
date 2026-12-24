@@ -1,10 +1,8 @@
-package authn
+package jwtverify
 
 import (
 	"context"
 	"errors"
-	"io"
-	"log/slog"
 	"net/http"
 	"sync"
 	"testing"
@@ -16,12 +14,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ThisIsQasim/token-auth-proxy/internal/config"
+	"github.com/ThisIsQasim/token-auth-proxy/pkg/jwtverify/jwtverifytest"
 )
-
-func testLogger() *slog.Logger {
-	return slog.New(slog.NewTextHandler(io.Discard, nil))
-}
 
 // fakeKeyfuncCall records one call made to a fakeNewKeyfunc.
 type fakeKeyfuncCall struct {
@@ -74,18 +68,16 @@ func newTestRegistry(t *testing.T, newKeyfunc newKeyfuncFunc) *Registry {
 	return r
 }
 
-func jwtSourceNamed(name, jwksURL string) config.JWTSource {
-	return config.JWTSource{Name: name, Issuer: "https://" + name + ".example.com", JWKSURL: jwksURL, JWKSCacheTTL: time.Minute}
+func jwtSourceNamed(name, jwksURL string) Source {
+	return Source{Name: name, Issuer: "https://" + name + ".example.com", JWKSURL: jwksURL, JWKSCacheTTL: time.Minute}
 }
 
-func TestRegistry_Reconcile_SamePointerIsNoOp(t *testing.T) {
+func TestRegistry_Reconcile_RepeatedIsNoOp(t *testing.T) {
 	var mu sync.Mutex
 	var calls []fakeKeyfuncCall
 	r := newTestRegistry(t, newFakeNewKeyfunc(&calls, &mu, nil))
 
-	cfg := &config.Config{Inbound: config.InboundConfig{Auth: config.InboundAuthConfig{
-		JWT: []config.JWTSource{jwtSourceNamed("a", "https://a.example.com/jwks.json")},
-	}}}
+	cfg := []Source{jwtSourceNamed("a", "https://a.example.com/jwks.json")}
 
 	for i := 0; i < 5; i++ {
 		r.Reconcile(cfg)
@@ -94,7 +86,7 @@ func TestRegistry_Reconcile_SamePointerIsNoOp(t *testing.T) {
 	r.mu.Lock()
 	n := len(r.resolvers)
 	r.mu.Unlock()
-	assert.Equal(t, 1, n, "one resolver entry created regardless of repeated Reconcile calls on the same pointer")
+	assert.Equal(t, 1, n, "one resolver entry created regardless of repeated Reconcile calls with the same sources")
 }
 
 func TestRegistry_Reconcile_ContentIdenticalNewPointer_NoEviction(t *testing.T) {
@@ -103,14 +95,14 @@ func TestRegistry_Reconcile_ContentIdenticalNewPointer_NoEviction(t *testing.T) 
 	r := newTestRegistry(t, newFakeNewKeyfunc(&calls, &mu, nil))
 
 	src := jwtSourceNamed("a", "https://a.example.com/jwks.json")
-	cfg1 := &config.Config{Inbound: config.InboundConfig{Auth: config.InboundAuthConfig{JWT: []config.JWTSource{src}}}}
-	cfg2 := &config.Config{Inbound: config.InboundConfig{Auth: config.InboundAuthConfig{JWT: []config.JWTSource{src}}}}
+	cfg1 := []Source{src}
+	cfg2 := []Source{src}
 
 	r.Reconcile(cfg1)
 	_, err := r.Keyfunc(t.Context(), src)
 	require.NoError(t, err)
 
-	r.Reconcile(cfg2) // different pointer, identical content/fingerprint
+	r.Reconcile(cfg2) // a new slice, identical content/fingerprint
 
 	mu.Lock()
 	n := len(calls)
@@ -124,7 +116,7 @@ func TestRegistry_Reconcile_URLChanged_Rebuilds(t *testing.T) {
 	r := newTestRegistry(t, newFakeNewKeyfunc(&calls, &mu, nil))
 
 	src1 := jwtSourceNamed("a", "https://a.example.com/jwks.json")
-	cfg1 := &config.Config{Inbound: config.InboundConfig{Auth: config.InboundAuthConfig{JWT: []config.JWTSource{src1}}}}
+	cfg1 := []Source{src1}
 	r.Reconcile(cfg1)
 	_, err := r.Keyfunc(t.Context(), src1)
 	require.NoError(t, err)
@@ -136,7 +128,7 @@ func TestRegistry_Reconcile_URLChanged_Rebuilds(t *testing.T) {
 
 	src2 := src1
 	src2.JWKSURL = "https://a.example.com/jwks-v2.json"
-	cfg2 := &config.Config{Inbound: config.InboundConfig{Auth: config.InboundAuthConfig{JWT: []config.JWTSource{src2}}}}
+	cfg2 := []Source{src2}
 	r.Reconcile(cfg2)
 
 	select {
@@ -160,14 +152,14 @@ func TestRegistry_Reconcile_TTLChanged_Rebuilds(t *testing.T) {
 	r := newTestRegistry(t, newFakeNewKeyfunc(&calls, &mu, nil))
 
 	src1 := jwtSourceNamed("a", "https://a.example.com/jwks.json")
-	cfg1 := &config.Config{Inbound: config.InboundConfig{Auth: config.InboundAuthConfig{JWT: []config.JWTSource{src1}}}}
+	cfg1 := []Source{src1}
 	r.Reconcile(cfg1)
 	_, err := r.Keyfunc(t.Context(), src1)
 	require.NoError(t, err)
 
 	src2 := src1
 	src2.JWKSCacheTTL = 5 * time.Minute
-	cfg2 := &config.Config{Inbound: config.InboundConfig{Auth: config.InboundAuthConfig{JWT: []config.JWTSource{src2}}}}
+	cfg2 := []Source{src2}
 	r.Reconcile(cfg2)
 	_, err = r.Keyfunc(t.Context(), src2)
 	require.NoError(t, err)
@@ -178,35 +170,22 @@ func TestRegistry_Reconcile_TTLChanged_Rebuilds(t *testing.T) {
 	assert.Equal(t, 2, n, "TTL change must trigger a rebuild even though the URL is unchanged")
 }
 
-func TestRegistry_Reconcile_SourceRemovedOrDisabled_Evicts(t *testing.T) {
-	for _, mutate := range []struct {
-		name   string
-		mutate func(cfg *config.Config)
-	}{
-		{"removed", func(cfg *config.Config) { cfg.Inbound.Auth.JWT = nil }},
-		{"disabled", func(cfg *config.Config) { cfg.Inbound.Auth.JWT[0].Disabled = true }},
-	} {
-		t.Run(mutate.name, func(t *testing.T) {
-			var mu sync.Mutex
-			var calls []fakeKeyfuncCall
-			r := newTestRegistry(t, newFakeNewKeyfunc(&calls, &mu, nil))
+func TestRegistry_Reconcile_SourceRemoved_Evicts(t *testing.T) {
+	var mu sync.Mutex
+	var calls []fakeKeyfuncCall
+	r := newTestRegistry(t, newFakeNewKeyfunc(&calls, &mu, nil))
 
-			src := jwtSourceNamed("a", "https://a.example.com/jwks.json")
-			cfg1 := &config.Config{Inbound: config.InboundConfig{Auth: config.InboundAuthConfig{JWT: []config.JWTSource{src}}}}
-			r.Reconcile(cfg1)
-			_, err := r.Keyfunc(t.Context(), src)
-			require.NoError(t, err)
+	src := jwtSourceNamed("a", "https://a.example.com/jwks.json")
+	r.Reconcile([]Source{src})
+	_, err := r.Keyfunc(t.Context(), src)
+	require.NoError(t, err)
 
-			cfg2 := &config.Config{Inbound: config.InboundConfig{Auth: config.InboundAuthConfig{JWT: []config.JWTSource{src}}}}
-			mutate.mutate(cfg2)
-			r.Reconcile(cfg2)
+	assert.NotPanics(t, func() { r.Reconcile(nil) })
 
-			r.mu.Lock()
-			n := len(r.resolvers)
-			r.mu.Unlock()
-			assert.Equal(t, 0, n)
-		})
-	}
+	r.mu.Lock()
+	n := len(r.resolvers)
+	r.mu.Unlock()
+	assert.Equal(t, 0, n)
 }
 
 func TestRegistry_Reconcile_SourceRenamed_OldEvictedNewBuilt(t *testing.T) {
@@ -215,12 +194,12 @@ func TestRegistry_Reconcile_SourceRenamed_OldEvictedNewBuilt(t *testing.T) {
 	r := newTestRegistry(t, newFakeNewKeyfunc(&calls, &mu, nil))
 
 	src1 := jwtSourceNamed("a", "https://a.example.com/jwks.json")
-	cfg1 := &config.Config{Inbound: config.InboundConfig{Auth: config.InboundAuthConfig{JWT: []config.JWTSource{src1}}}}
+	cfg1 := []Source{src1}
 	r.Reconcile(cfg1)
 
 	src2 := src1
 	src2.Name = "a-renamed"
-	cfg2 := &config.Config{Inbound: config.InboundConfig{Auth: config.InboundAuthConfig{JWT: []config.JWTSource{src2}}}}
+	cfg2 := []Source{src2}
 	r.Reconcile(cfg2)
 
 	r.mu.Lock()
@@ -231,26 +210,6 @@ func TestRegistry_Reconcile_SourceRenamed_OldEvictedNewBuilt(t *testing.T) {
 	assert.True(t, newPresent)
 }
 
-func TestRegistry_Reconcile_AllJWTRemovedWithSAMLRemaining_DoesNotPanic(t *testing.T) {
-	var mu sync.Mutex
-	var calls []fakeKeyfuncCall
-	r := newTestRegistry(t, newFakeNewKeyfunc(&calls, &mu, nil))
-
-	src := jwtSourceNamed("a", "https://a.example.com/jwks.json")
-	cfg1 := &config.Config{Inbound: config.InboundConfig{Auth: config.InboundAuthConfig{JWT: []config.JWTSource{src}}}}
-	r.Reconcile(cfg1)
-
-	cfg2 := &config.Config{Inbound: config.InboundConfig{Auth: config.InboundAuthConfig{
-		SAML: &config.SAMLSource{Name: "saml-a", Issuer: "https://idp.example.com"},
-	}}}
-	assert.NotPanics(t, func() { r.Reconcile(cfg2) })
-
-	r.mu.Lock()
-	n := len(r.resolvers)
-	r.mu.Unlock()
-	assert.Equal(t, 0, n)
-}
-
 func TestRegistry_Close_CancelsEveryResolver(t *testing.T) {
 	var mu sync.Mutex
 	var calls []fakeKeyfuncCall
@@ -259,7 +218,7 @@ func TestRegistry_Close_CancelsEveryResolver(t *testing.T) {
 
 	srcA := jwtSourceNamed("a", "https://a.example.com/jwks.json")
 	srcB := jwtSourceNamed("b", "https://b.example.com/jwks.json")
-	cfg := &config.Config{Inbound: config.InboundConfig{Auth: config.InboundAuthConfig{JWT: []config.JWTSource{srcA, srcB}}}}
+	cfg := []Source{srcA, srcB}
 	r.Reconcile(cfg)
 	_, err := r.Keyfunc(t.Context(), srcA)
 	require.NoError(t, err)
@@ -292,7 +251,7 @@ func TestRegistry_Keyfunc_BuildFailureIsNegativelyCached(t *testing.T) {
 	r.retry = time.Minute
 
 	src := jwtSourceNamed("a", "https://a.example.com/jwks.json")
-	cfg := &config.Config{Inbound: config.InboundConfig{Auth: config.InboundAuthConfig{JWT: []config.JWTSource{src}}}}
+	cfg := []Source{src}
 	r.Reconcile(cfg)
 
 	_, err1 := r.Keyfunc(t.Context(), src)
@@ -329,8 +288,8 @@ func TestRegistry_ConcurrentReconcileAndKeyfunc_Converges(t *testing.T) {
 
 	srcA := jwtSourceNamed("a", "https://a.example.com/jwks.json")
 	srcB := jwtSourceNamed("b", "https://b.example.com/jwks.json")
-	cfgA := &config.Config{Inbound: config.InboundConfig{Auth: config.InboundAuthConfig{JWT: []config.JWTSource{srcA}}}}
-	cfgB := &config.Config{Inbound: config.InboundConfig{Auth: config.InboundAuthConfig{JWT: []config.JWTSource{srcB}}}}
+	cfgA := []Source{srcA}
+	cfgB := []Source{srcB}
 
 	var wg sync.WaitGroup
 	for i := 0; i < 50; i++ {
@@ -360,18 +319,18 @@ func TestRegistry_ConcurrentReconcileAndKeyfunc_Converges(t *testing.T) {
 }
 
 func TestRegistry_Keyfunc_OIDCDiscoverySource(t *testing.T) {
-	idp := NewTestIDP(t)
+	idp := jwtverifytest.NewTestIDP(t)
 	var mu sync.Mutex
 	var calls []fakeKeyfuncCall
 	r := newTestRegistry(t, newFakeNewKeyfunc(&calls, &mu, nil))
 
-	src := config.JWTSource{
+	src := Source{
 		Name:             "a",
 		Issuer:           idp.Issuer,
 		OIDCDiscoveryURL: idp.DiscoveryURL,
 		JWKSCacheTTL:     time.Minute,
 	}
-	cfg := &config.Config{Inbound: config.InboundConfig{Auth: config.InboundAuthConfig{JWT: []config.JWTSource{src}}}}
+	cfg := []Source{src}
 	r.Reconcile(cfg)
 
 	_, err := r.Keyfunc(t.Context(), src)

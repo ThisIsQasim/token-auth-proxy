@@ -917,6 +917,41 @@ forwarded unfiltered. Rejections count under the `prom_label_denied` reason.
   `prometheus/client_golang`) — the accepted cost of speaking the real
   OTLP wire protocol rather than a lighter, non-standard alternative.
 
+## Go package
+
+`github.com/ThisIsQasim/token-auth-proxy/pkg/jwtverify` is the proxy's JWT
+verification, for other Go programs that need to accept the same tokens
+under the same rules: discovery with the issuer check, signing-key caching
+and refresh, per-source `ca_cert`, the algorithm allowlist, required `exp`,
+clock skew, any-of audiences, and claim matching (a value equal to the
+claim or contained in an array claim). `pkg/jwtverify/jwtverifytest` is a
+stand-in provider for tests.
+
+```go
+reg := jwtverify.NewRegistry(logger)
+defer reg.Close()
+
+src := jwtverify.Source{
+	Issuer:           "https://token.actions.githubusercontent.com",
+	OIDCDiscoveryURL: "https://token.actions.githubusercontent.com/.well-known/openid-configuration",
+	Audiences:        []string{"https://collector.example.com"},
+}
+src.ApplyDefaults()
+if err := src.Validate(); err != nil {
+	return err
+}
+sources := []jwtverify.Source{src}
+reg.Reconcile(sources)
+
+res := reg.Verify(ctx, sources, rawToken, nil)
+if res.Reason != "" {
+	// Refused: log res.Reason with res.LogArgs, never send it back.
+}
+if jwtverify.ClaimsMatch(res.Claims, map[string]string{"repository_owner": "acme"}) {
+	// ...
+}
+```
+
 ## Running locally
 
 ```sh

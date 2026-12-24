@@ -1,14 +1,8 @@
-package authn
+package jwtverify
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/pem"
-	"math/big"
 	"net/http"
 	"sync"
 	"testing"
@@ -17,43 +11,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ThisIsQasim/token-auth-proxy/internal/config"
+	"github.com/ThisIsQasim/token-auth-proxy/pkg/jwtverify/jwtverifytest"
 )
 
-// newTestCAPEM generates a fresh, self-signed CA certificate and returns
-// it PEM-encoded, for use in a ca_cert field.
-//
-// ECDSA P-256 rather than RSA, and deliberately not cached the way the
-// other keypair fixtures in this package are: the rotation and
-// two-source cases below are only meaningful if every call yields a
-// genuinely *different* certificate, and P-256 keygen is fast enough
-// (sub-millisecond) that there's nothing to amortize. httptest's
-// built-in TLS certificate can't serve here either — every
-// httptest.NewTLSServer presents the same one.
-func newTestCAPEM(tb testing.TB) string {
-	tb.Helper()
-
-	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(tb, err)
-	serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
-	require.NoError(tb, err)
-
-	template := &x509.Certificate{
-		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: "test-ca"},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(24 * time.Hour),
-		KeyUsage:              x509.KeyUsageCertSign,
-		BasicConstraintsValid: true,
-		IsCA:                  true,
-	}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &priv.PublicKey, priv)
-	require.NoError(tb, err)
-
-	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
-}
-
-func caJWTSource(name, jwksURL, caCert string) config.JWTSource {
+func caJWTSource(name, jwksURL, caCert string) Source {
 	src := jwtSourceNamed(name, jwksURL)
 	src.CACert = caCert
 	return src
@@ -83,7 +44,7 @@ func TestRegistry_Keyfunc_NoCACertUsesTheSharedClient(t *testing.T) {
 }
 
 func TestRegistry_Keyfunc_CACertGetsItsOwnClient(t *testing.T) {
-	caPEM := newTestCAPEM(t)
+	caPEM := jwtverifytest.CAPEM(t)
 
 	var mu sync.Mutex
 	var calls []fakeKeyfuncCall
@@ -96,16 +57,16 @@ func TestRegistry_Keyfunc_CACertGetsItsOwnClient(t *testing.T) {
 	client := calls[0].client
 	require.NotNil(t, client)
 	assert.NotSame(t, r.client, client, "a ca_cert source needs its own client, not the shared one")
-	assert.Equal(t, jwksHTTPTimeout, client.Timeout)
+	assert.Equal(t, KeyFetchTimeout, client.Timeout)
 
-	want, err := config.ParseCACertPool(caPEM)
+	want, err := ParseCACertPool(caPEM)
 	require.NoError(t, err)
 	assert.True(t, rootCAsOf(t, client).Equal(want), "the client's trust roots should be exactly the configured ca_cert")
 }
 
 func TestRegistry_Keyfunc_TwoCACertSourcesGetSeparateClients(t *testing.T) {
-	caA := newTestCAPEM(t)
-	caB := newTestCAPEM(t)
+	caA := jwtverifytest.CAPEM(t)
+	caB := jwtverifytest.CAPEM(t)
 	require.NotEqual(t, caA, caB, "the fixture must produce distinguishable certificates")
 
 	var mu sync.Mutex
@@ -120,9 +81,9 @@ func TestRegistry_Keyfunc_TwoCACertSourcesGetSeparateClients(t *testing.T) {
 	require.Len(t, calls, 2)
 	assert.NotSame(t, calls[0].client, calls[1].client)
 
-	wantA, err := config.ParseCACertPool(caA)
+	wantA, err := ParseCACertPool(caA)
 	require.NoError(t, err)
-	wantB, err := config.ParseCACertPool(caB)
+	wantB, err := ParseCACertPool(caB)
 	require.NoError(t, err)
 	assert.True(t, rootCAsOf(t, calls[0].client).Equal(wantA))
 	assert.True(t, rootCAsOf(t, calls[1].client).Equal(wantB))
@@ -134,8 +95,8 @@ func TestRegistry_Keyfunc_TwoCACertSourcesGetSeparateClients(t *testing.T) {
 // must be rebuilt against the new roots rather than serving on with the
 // old ones.
 func TestRegistry_Keyfunc_CACertChangeRebuildsTheResolver(t *testing.T) {
-	oldCA := newTestCAPEM(t)
-	newCA := newTestCAPEM(t)
+	oldCA := jwtverifytest.CAPEM(t)
+	newCA := jwtverifytest.CAPEM(t)
 
 	var mu sync.Mutex
 	var calls []fakeKeyfuncCall
@@ -150,13 +111,13 @@ func TestRegistry_Keyfunc_CACertChangeRebuildsTheResolver(t *testing.T) {
 	require.Len(t, calls, 1)
 
 	rotated := caJWTSource("a", "https://a.example.com/jwks.json", newCA)
-	assert.NotEqual(t, fingerprint(src), fingerprint(rotated))
+	assert.NotEqual(t, src.fingerprint(), rotated.fingerprint())
 
 	_, err = r.Keyfunc(context.Background(), rotated)
 	require.NoError(t, err)
 	require.Len(t, calls, 2, "rotating ca_cert should rebuild the resolver")
 
-	want, err := config.ParseCACertPool(newCA)
+	want, err := ParseCACertPool(newCA)
 	require.NoError(t, err)
 	assert.True(t, rootCAsOf(t, calls[1].client).Equal(want), "the rebuilt resolver should use the new trust roots")
 }

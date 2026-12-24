@@ -307,6 +307,33 @@ func TestMiddleware_UnknownIssuer_Rejected(t *testing.T) {
 	assertRejected(t, rec, backend, 0, http.StatusUnauthorized, "unauthorized")
 }
 
+// A disabled source's tokens are refused while another source keeps
+// accepting its own.
+func TestMiddleware_DisabledSourceNextToEnabledOne_Rejected(t *testing.T) {
+	idp := NewTestIDP(t)
+	off := NewTestIDP(t, WithIssuer("https://disabled-issuer.example.com"))
+	src := jwtSourceFor(idp)
+	offSrc := jwtSourceFor(off)
+	offSrc.Name = "off"
+	offSrc.Disabled = true
+
+	backend := &backendStub{}
+	source := newFakeSource(t, &config.Config{Inbound: config.InboundConfig{Auth: config.InboundAuthConfig{JWT: []config.JWTSource{src, offSrc}}}})
+	reg := NewRegistry(testLogger())
+	t.Cleanup(reg.Close)
+	mw := newTestMiddleware(t, source, reg)
+
+	refused := off.Sign(t, jwt.RegisteredClaims{Issuer: off.Issuer, ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour))})
+	rec := httptest.NewRecorder()
+	mw(backend.Handler()).ServeHTTP(rec, bearerRequest(t, refused))
+	assertRejected(t, rec, backend, 0, http.StatusUnauthorized, "unauthorized")
+
+	accepted := idp.Sign(t, jwt.RegisteredClaims{Issuer: idp.Issuer, ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour))})
+	rec = httptest.NewRecorder()
+	mw(backend.Handler()).ServeHTTP(rec, bearerRequest(t, accepted))
+	assertProxied(t, rec, backend, 1)
+}
+
 // TestMiddleware_MultipleSourcesShareIssuer_SecondCandidateSucceeds is
 // the end-to-end proof of InboundAuthConfig's "try each source sharing
 // an issuer in turn" behavior: two independent IdPs configured under

@@ -1,4 +1,4 @@
-package config
+package jwtverify
 
 import (
 	"crypto/rand"
@@ -22,7 +22,7 @@ func TestParseCACertPool_SingleCertificate(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, pool)
 
-	cert, err := ParseSPCertificate(certPEM)
+	cert, err := parseCertPEM(certPEM)
 	require.NoError(t, err)
 	want := x509.NewCertPool()
 	want.AddCert(cert)
@@ -51,7 +51,7 @@ func TestParseCACertPool_Base64(t *testing.T) {
 	priv, err := testSPRSAKey()
 	require.NoError(t, err)
 	certPEM := testSPCertPEM(t, priv)
-	want, err := ParseSPCertificate(certPEM)
+	want, err := parseCertPEM(certPEM)
 	require.NoError(t, err)
 	wantPool := x509.NewCertPool()
 	wantPool.AddCert(want)

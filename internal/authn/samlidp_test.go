@@ -37,7 +37,7 @@ const (
 // doesn't pay for it separately. Rotate always generates a genuinely
 // fresh keypair, deliberately not using this, since a rotation test
 // needs the "before" and "after" keys/certs to actually differ. Same
-// pattern, same sharp edge, as testkeys_test.go's sharedRSAKey: two
+// pattern, same sharp edge, as jwtverifytest's shared RSA key: two
 // independent NewTestSAMLIDP(tb) calls (neither Rotated) share one
 // underlying keypair.
 var sharedSAMLIDPKey = sync.OnceValues(func() (*rsa.PrivateKey, error) {

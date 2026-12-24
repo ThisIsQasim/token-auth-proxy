@@ -1,13 +1,12 @@
 package authn
 
 import (
-	"fmt"
 	"log/slog"
 	"net/http"
-	"strconv"
 
 	"github.com/ThisIsQasim/token-auth-proxy/internal/config"
 	"github.com/ThisIsQasim/token-auth-proxy/internal/promlabel"
+	"github.com/ThisIsQasim/token-auth-proxy/pkg/jwtverify"
 )
 
 // resolvePromLabels decides what outbound.prom_label_proxy does with a request
@@ -70,7 +69,7 @@ func resolvePromLabels(w http.ResponseWriter, r *http.Request, cfg *config.Confi
 }
 
 // claimStrings is every value of a claim in printed form: a list element by
-// element, a scalar on its own, matching how claimContains compares them.
+// element, a scalar on its own, matching how jwtverify.ClaimContains compares them.
 func claimStrings(claim any) []string {
 	switch c := claim.(type) {
 	case nil:
@@ -80,29 +79,15 @@ func claimStrings(claim any) []string {
 	case []any:
 		out := make([]string, 0, len(c))
 		for _, v := range c {
-			if s, ok := scalarString(v); ok {
+			if s, ok := jwtverify.ClaimString(v); ok {
 				out = append(out, s)
 			}
 		}
 		return out
 	default:
-		if s, ok := scalarString(c); ok {
+		if s, ok := jwtverify.ClaimString(c); ok {
 			return []string{s}
 		}
 		return nil
-	}
-}
-
-func scalarString(v any) (string, bool) {
-	switch s := v.(type) {
-	case nil, []any, map[string]any:
-		return "", false
-	case string:
-		return s, true
-	case float64:
-		// JSON numbers decode as float64; %v would print 1000000 as "1e+06".
-		return strconv.FormatFloat(s, 'f', -1, 64), true
-	default:
-		return fmt.Sprint(s), true
 	}
 }

@@ -11,10 +11,6 @@ import (
 	"github.com/ThisIsQasim/token-auth-proxy/internal/oauth"
 )
 
-// maxLoggedIssuerLen bounds how much of a token's (attacker-controlled,
-// pre-verification) iss claim is ever written to a log field.
-const maxLoggedIssuerLen = 256
-
 // jwtOutcome is enforceJWT's tri-state result — distinguishing "no
 // credential was presented at all" from "one was presented and it was
 // rejected" is exactly what NewMiddleware needs to decide whether SAML
@@ -61,89 +57,23 @@ func enforceJWT(w http.ResponseWriter, r *http.Request, cfg *config.Config, reg 
 	// and so is a failure to fetch keys, which no new token would fix.
 	stale := func(why reason) bool { return loginSrc != nil && why != reasonKeysUnavailable }
 
-	iss, err := unverifiedIssuer(raw)
-	if err != nil {
-		if stale(reasonMalformedToken) {
-			return jwtStale, nil
-		}
-		reject(w, logger, r, bearerInvalidChallenge(cfg), reasonMalformedToken)
-		return jwtRejected, nil
+	v := reg.verify(r.Context(), cfg, raw)
+	if v.Reason == "" {
+		return jwtAllowed, jwtPrincipal(v.Source.Name, v.Claims)
 	}
-	loggedIss := truncate(iss, maxLoggedIssuerLen)
-
-	candidates := cfg.Inbound.Auth.JWTSourcesByIssuer(iss)
-	if len(candidates) == 0 {
-		if stale(reasonUnknownIssuer) {
-			return jwtStale, nil
-		}
-		reject(w, logger, r, bearerInvalidChallenge(cfg), reasonUnknownIssuer, "issuer", loggedIss)
-		return jwtRejected, nil
-	}
-
-	// More than one candidate means multiple sources deliberately share
-	// this issuer (see InboundAuthConfig's doc comment) - try each in
-	// config order, moving on only if the previous one's entire
-	// verification failed, and stopping at the first full success.
-	//
-	// What gets reported if every candidate fails isn't simply "the
-	// last one tried": a reasonKeysUnavailable failure (the configured
-	// JWKS/discovery endpoint is unreachable - an operator problem, not
-	// a token problem) always wins over a routine verification failure
-	// (bad signature, expired, ...) on some other candidate, and the
-	// *first* source to hit it is what's kept. Without that priority, a
-	// down endpoint - during exactly the JWKS/CA migration this feature
-	// exists for - could go unnoticed: its Warn-level log line would
-	// only ever surface when it happened to be the last candidate
-	// tried, silently losing that visibility the moment a request also
-	// exercises a working sibling source afterward.
-	var reportReason reason
-	var reportArgs []any
-	var keysErr error
-	haveKeysUnavailable := false
-	for _, src := range candidates {
-		kf, err := reg.Keyfunc(r.Context(), src)
-		if err != nil {
-			if !haveKeysUnavailable {
-				reportReason = reasonKeysUnavailable
-				reportArgs = []any{"source", src.Name, "err", err}
-				keysErr = fmt.Errorf("source %q: %w", src.Name, err)
-				haveKeysUnavailable = true
-			}
-			continue
-		}
-
-		claims, err := verify(raw, src, kf)
-		if err != nil {
-			if !haveKeysUnavailable {
-				reportReason = classify(err)
-				reportArgs = []any{"source", src.Name}
-			}
-			continue
-		}
-		// A person taken off the denylist loses a token that is still valid.
-		if src.Local && reg.deniedLocalSubject(claims) {
-			if !haveKeysUnavailable {
-				reportReason = reasonSubjectDenied
-				reportArgs = []any{"source", src.Name}
-			}
-			continue
-		}
-
-		return jwtAllowed, jwtPrincipal(src, claims)
-	}
-
-	if stale(reportReason) {
+	why := reason(v.Reason)
+	if stale(why) {
 		return jwtStale, nil
 	}
 	// Not the caller's fault and nothing it can fix by sending a different
 	// token: the keys could not be fetched. A 401 invalid_token would tell a
 	// client to discard a perfectly good credential, so say so with a 503 and
 	// when to retry, as the SAML and login legs do.
-	if reportReason == reasonKeysUnavailable {
-		rejectUnavailable(w, logger, r, reasonKeysUnavailable, keysErr, reg.retry)
+	if why == reasonKeysUnavailable {
+		rejectUnavailable(w, logger, r, reasonKeysUnavailable, v.Err, reg.retry())
 		return jwtRejected, nil
 	}
-	reject(w, logger, r, bearerInvalidChallenge(cfg), reportReason, reportArgs...)
+	reject(w, logger, r, bearerInvalidChallenge(cfg), why, v.LogArgs...)
 	return jwtRejected, nil
 }
 

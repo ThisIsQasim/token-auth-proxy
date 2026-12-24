@@ -16,6 +16,7 @@ import (
 	"github.com/crewjam/saml/samlsp"
 
 	"github.com/ThisIsQasim/token-auth-proxy/internal/config"
+	"github.com/ThisIsQasim/token-auth-proxy/pkg/jwtverify"
 )
 
 // defaultSAMLRetry mirrors defaultResolverRetry: how long a failed
@@ -318,7 +319,7 @@ func (r *SAMLRegistry) fetchAndBuild(src config.SAMLSource) (*samlsp.Middleware,
 		// A per-source client: the trust roots are part of the source's config,
 		// and a fetch happens at most once per TTL, so there is no pool worth
 		// keeping between them.
-		c, err := newTrustClient(src.CACert, samlHTTPTimeout)
+		c, err := jwtverify.NewTrustClient(src.CACert, samlHTTPTimeout)
 		if err != nil {
 			return nil, time.Time{}, fmt.Errorf("build ca_cert trust roots: %w", err)
 		}

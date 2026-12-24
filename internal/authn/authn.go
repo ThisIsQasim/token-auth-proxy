@@ -8,7 +8,10 @@
 // order between them.
 package authn
 
-import "github.com/ThisIsQasim/token-auth-proxy/internal/config"
+import (
+	"github.com/ThisIsQasim/token-auth-proxy/internal/config"
+	"github.com/ThisIsQasim/token-auth-proxy/pkg/jwtverify"
+)
 
 // ConfigSource supplies the currently-live config, identically to
 // proxy.ConfigSource. It's re-declared here rather than imported from
@@ -28,20 +31,20 @@ type reason string
 
 const (
 	reasonNoCredential    reason = "no_credential" // #nosec G101 -- a log-field label, not a credential value
-	reasonMalformedToken  reason = "malformed_token"
-	reasonUnknownIssuer   reason = "unknown_issuer"
-	reasonKeysUnavailable reason = "keys_unavailable"
-	reasonExpired         reason = "expired"
-	reasonNotYetValid     reason = "not_yet_valid"
+	reasonMalformedToken  reason = reason(jwtverify.ReasonMalformedToken)
+	reasonUnknownIssuer   reason = reason(jwtverify.ReasonUnknownIssuer)
+	reasonKeysUnavailable reason = reason(jwtverify.ReasonKeysUnavailable)
+	reasonExpired         reason = reason(jwtverify.ReasonExpired)
+	reasonNotYetValid     reason = reason(jwtverify.ReasonNotYetValid)
 	// reasonBadSignature also covers "algorithm not in the source's
 	// allowlist" — golang-jwt v5 reports both as ErrTokenSignatureInvalid
 	// (only the wrapped message text differs, and that text is not part
 	// of its stable API), so there's no reliable sentinel to split them
-	// on. See verify.go's classify.
-	reasonBadSignature  reason = "bad_signature"
-	reasonBadAudience   reason = "bad_audience"
-	reasonBadIssuer     reason = "issuer_mismatch"
-	reasonInvalidClaims reason = "invalid_claims"
+	// on. See jwtverify.Classify.
+	reasonBadSignature  reason = reason(jwtverify.ReasonBadSignature)
+	reasonBadAudience   reason = reason(jwtverify.ReasonBadAudience)
+	reasonBadIssuer     reason = reason(jwtverify.ReasonBadIssuer)
+	reasonInvalidClaims reason = reason(jwtverify.ReasonInvalidClaims)
 	// reasonSubjectDenied covers a valid token of the proxy's own OAuth server
 	// whose subject is on the denylist.
 	reasonSubjectDenied reason = "subject_denied"
