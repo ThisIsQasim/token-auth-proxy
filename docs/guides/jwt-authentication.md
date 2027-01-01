@@ -238,6 +238,37 @@ inbound:
 Avoid `location: query` where you can — a token in the URL ends up in
 access logs and `Referer` headers.
 
+### From a username and password
+
+Some clients, `docker` among them, can only send a username and password.
+`location: basic` takes the token from the password and ignores the
+username, which puts a container registry behind the proxy without any
+stored password:
+
+```yaml
+target: http://localhost:5000
+inbound:
+  auth:
+    jwt:
+      - name: my-issuer
+        issuer: "http://localhost:8080/realms/demo"
+        jwks_url: "http://localhost:8080/realms/demo/protocol/openid-connect/certs"
+        audiences: ["registry"]
+        credentials:
+          - location: header
+            name: Authorization
+            prefix: "Bearer "
+          - location: basic
+```
+
+```sh
+docker login registry.example.com -u token --password-stdin < token.jwt
+docker push registry.example.com/my-app:1.0
+```
+
+`docker login` saves the token, so log in again once it has expired. It
+can't be combined with `inbound.auth.basic`.
+
 ## Overriding without touching the config file
 
 `inbound.auth.jwt` can also be set (or replaced entirely) via an env

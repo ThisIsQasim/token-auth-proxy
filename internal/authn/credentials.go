@@ -29,9 +29,12 @@ func extractFrom(r *http.Request, loc config.CredentialLocation) (string, bool) 
 		v = c.Value
 	case "query":
 		v = r.URL.Query().Get(loc.Name)
+	case "basic":
+		// The username says nothing the token does not, so it is ignored.
+		_, v, _ = extractBasic(r)
 	default:
 		// Unreachable in practice: config.Validate already restricts
-		// Location to header/cookie/query before this ever runs.
+		// Location to header/cookie/query/basic before this ever runs.
 		return "", false
 	}
 

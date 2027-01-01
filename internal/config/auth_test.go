@@ -763,7 +763,7 @@ func validBasicSource(t *testing.T) BasicSource {
 func TestBasicSource_ApplyDefaults(t *testing.T) {
 	var b BasicSource
 	b.applyDefaults()
-	assert.Equal(t, defaultBasicRealm, b.Realm)
+	assert.Equal(t, DefaultBasicRealm, b.Realm)
 
 	b = BasicSource{Realm: "internal tools"}
 	b.applyDefaults()
@@ -933,4 +933,26 @@ func TestInboundAuthConfig_JWTSourcesByIssuer_SingleMatchAliasesConfig(t *testin
 	got[0].Name = "mutated-through-the-alias"
 
 	assert.Equal(t, "mutated-through-the-alias", a.JWT[0].Name, "the single-match result must alias a.JWT, not copy it")
+}
+
+func TestInboundAuthConfig_Validate_TokenInBasicPassword(t *testing.T) {
+	j := validJWTSource()
+	j.Credentials = []CredentialLocation{{Location: "basic"}}
+	a := InboundAuthConfig{JWT: []JWTSource{j}}
+	require.NoError(t, a.Validate())
+	assert.True(t, a.JWTFromBasic())
+
+	b := validBasicSource(t)
+	withUsers := InboundAuthConfig{JWT: []JWTSource{j}, Basic: &b}
+	assert.ErrorContains(t, withUsers.Validate(), "collides with inbound.auth.basic")
+
+	for _, c := range []CredentialLocation{{Location: "basic", Name: "Authorization"}, {Location: "basic", Prefix: "Bearer "}} {
+		named := validJWTSource()
+		named.Credentials = []CredentialLocation{c}
+		err := (&InboundAuthConfig{JWT: []JWTSource{named}}).Validate()
+		assert.ErrorContains(t, err, "takes no name or prefix")
+	}
+
+	j.Disabled = true
+	assert.False(t, InboundAuthConfig{JWT: []JWTSource{j}}.JWTFromBasic())
 }

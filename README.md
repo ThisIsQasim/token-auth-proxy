@@ -174,6 +174,10 @@ over; see below for how the two combine.
   for the token (`header`/`cookie`/`query`, each with an optional
   prefix like `"Bearer "`), tried in order, first successful extraction
   wins — it defaults to the `Authorization` header if omitted.
+  `location: basic` takes the token from the password of an
+  `Authorization: Basic` credential and ignores the username, for clients
+  such as `docker` that can only send a username and password. It takes no
+  `name` or `prefix`, and can't be combined with `inbound.auth.basic`.
 - **Routing**: the token's own (unverified) `iss` claim selects which
   configured source's keys and policy to verify under — never any other
   unverified field. Usually one source per issuer, but more than one
@@ -537,7 +541,11 @@ order:
    dispatched ahead of step 2.
 5. Otherwise the `401` carries a challenge for **each** enabled mode
    (`Basic realm="..."` and/or `Bearer`), as separate
-   `WWW-Authenticate` header lines.
+   `WWW-Authenticate` header lines. With a JWT source that reads
+   `location: basic`, JWT's challenge is `Basic` instead of `Bearer`,
+   since `docker` gives up on a `Bearer` challenge that names no token
+   endpoint. With the OAuth server enabled both are sent, so `docker`
+   can't log in there.
 
 A request that's neither a JWT-only nor a SAML-only shape (e.g. a JSON
 API client with no way to display an IdP login page) has no special

@@ -955,3 +955,43 @@ func TestMiddleware_KeysUnavailableIs503NotInvalidToken(t *testing.T) {
 	assert.Equal(t, "30", rec.Header().Get("Retry-After"))
 	assert.Empty(t, rec.Header().Values("WWW-Authenticate"))
 }
+
+func TestMiddleware_TokenInBasicPassword(t *testing.T) {
+	idp := NewTestIDP(t)
+	src := jwtSourceFor(idp)
+	src.Credentials = []config.CredentialLocation{{Location: "header", Name: "Authorization", Prefix: "Bearer "}, {Location: "basic"}}
+
+	backend := &backendStub{}
+	reg := NewRegistry(testLogger())
+	t.Cleanup(reg.Close)
+	source := newFakeSource(t, &config.Config{Inbound: config.InboundConfig{Auth: config.InboundAuthConfig{JWT: []config.JWTSource{src}}}})
+	handler := newTestMiddleware(t, source, reg)(backend.Handler())
+
+	sign := func(expires time.Duration) string {
+		return idp.Sign(t, jwt.RegisteredClaims{Issuer: idp.Issuer, ExpiresAt: jwt.NewNumericDate(time.Now().Add(expires))})
+	}
+	serve := func(r *http.Request) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, r)
+		return rec
+	}
+	challenge := []string{`Basic realm="restricted", charset="UTF-8"`}
+
+	assertProxied(t, serve(basicRequest(t, "anyone", sign(time.Hour))), backend, 1)
+	assertProxied(t, serve(bearerRequest(t, sign(time.Hour))), backend, 2)
+
+	// Basic alone: docker picks Bearer when it can, and ours has no realm.
+	rec := serve(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
+	assertRejected(t, rec, backend, 2, http.StatusUnauthorized, "unauthorized")
+	assert.Equal(t, challenge, rec.Header().Values("WWW-Authenticate"))
+
+	for name, password := range map[string]string{"expired": sign(-time.Hour), "not a token": "hunter2", "empty": ""} {
+		rec := serve(basicRequest(t, "anyone", password))
+		assertRejected(t, rec, backend, 2, http.StatusUnauthorized, "unauthorized")
+		assert.Equal(t, challenge, rec.Header().Values("WWW-Authenticate"), name)
+	}
+
+	rec = serve(bearerRequest(t, sign(-time.Hour)))
+	assertRejected(t, rec, backend, 2, http.StatusUnauthorized, "unauthorized")
+	assert.Equal(t, []string{`Bearer error="invalid_token"`}, rec.Header().Values("WWW-Authenticate"))
+}

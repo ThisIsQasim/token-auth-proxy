@@ -73,7 +73,11 @@ func enforceJWT(w http.ResponseWriter, r *http.Request, cfg *config.Config, reg 
 		rejectUnavailable(w, logger, r, reasonKeysUnavailable, v.Err, reg.retry())
 		return jwtRejected, nil
 	}
-	reject(w, logger, r, bearerInvalidChallenge(cfg), why, v.LogArgs...)
+	challenge := bearerInvalidChallenge(cfg)
+	if _, _, res := extractBasic(r); res == basicPresent && cfg.Inbound.Auth.JWTFromBasic() {
+		challenge = basicChallenge(config.DefaultBasicRealm)
+	}
+	reject(w, logger, r, challenge, why, v.LogArgs...)
 	return jwtRejected, nil
 }
 
@@ -121,7 +125,8 @@ func enforceJWT(w http.ResponseWriter, r *http.Request, cfg *config.Config, reg 
 //     then only serves clients that send the header proactively, with
 //     no browser password prompt.
 //  5. Otherwise, if Basic and/or JWT is enabled: the "genuinely no
-//     credential" 401, carrying a challenge for each enabled mode.
+//     credential" 401, carrying a challenge for each enabled mode. A JWT
+//     source with a basic credential location is challenged with Basic.
 //  6. Nothing enabled: pass through untouched.
 //
 // Whenever a leg allows a request (steps 2 to 4, and 6), cfg.ACL then
@@ -354,7 +359,15 @@ func authenticate(w http.ResponseWriter, r *http.Request, cfg *config.Config, re
 		if basicEnabled {
 			challenges = append(challenges, basicChallenge(basicSrc.Realm))
 		}
-		if jwtEnabled {
+		// Clients that send a token as a Basic password (docker, say) prefer
+		// Bearer when both are offered, and then give up because ours names no
+		// token endpoint. So they are offered Basic alone, unless the OAuth
+		// server needs its Bearer challenge to be found.
+		fromBasic := cfg.Inbound.Auth.JWTFromBasic()
+		if fromBasic {
+			challenges = append(challenges, basicChallenge(config.DefaultBasicRealm))
+		}
+		if jwtEnabled && (!fromBasic || cfg.OAuthEnabled()) {
 			challenges = append(challenges, bearerChallenge(cfg))
 		}
 		rejectChallenges(w, logger, r, reasonNoCredential, challenges)

@@ -30,15 +30,15 @@ const minSessionSigningKeyLen = 32
 // defaultAlgorithm is used when a JWTSource doesn't list any Algorithms.
 const defaultAlgorithm = jwtverify.DefaultAlgorithm
 
-// defaultBasicRealm is the realm advertised in the WWW-Authenticate
+// DefaultBasicRealm is the realm advertised in the WWW-Authenticate
 // challenge when a BasicSource doesn't name one. It's user-visible — a
 // browser prints it verbatim in its login dialog — which is exactly why
 // the field exists to be overridden.
-const defaultBasicRealm = "restricted"
+const DefaultBasicRealm = "restricted"
 
 // allowedCredentialLocations is the set of places a JWTSource's
 // Credentials entries may look for a token in an incoming request.
-var allowedCredentialLocations = map[string]bool{"header": true, "cookie": true, "query": true}
+var allowedCredentialLocations = map[string]bool{"header": true, "cookie": true, "query": true, "basic": true}
 
 // InboundConfig groups configuration about requests arriving at the
 // proxy: Auth (the credentials it trusts) and OAuthServer (the login MCP
@@ -319,6 +319,9 @@ func (a *InboundAuthConfig) Validate() error {
 					continue
 				}
 				for _, c := range a.JWT[i].Credentials {
+					if c.Location == "basic" {
+						return fmt.Errorf("inbound.auth.jwt[%d]: credentials location basic collides with inbound.auth.basic, which decides every Basic credential itself", i)
+					}
 					if c.Location == "header" && strings.EqualFold(c.Name, "Authorization") && c.Prefix == "" {
 						return fmt.Errorf("inbound.auth.jwt[%d]: credentials header %q with no prefix collides with inbound.auth.basic; give it a prefix (e.g. %q)", i, c.Name, "Bearer ")
 					}
@@ -566,6 +569,14 @@ func (a InboundAuthConfig) LoginSources() []JWTSource {
 	return out
 }
 
+// JWTFromBasic reports whether an enabled JWT source takes its token from
+// the password of a Basic credential.
+func (a InboundAuthConfig) JWTFromBasic() bool {
+	return slices.ContainsFunc(a.JWT, func(j JWTSource) bool {
+		return !j.Disabled && slices.ContainsFunc(j.Credentials, func(c CredentialLocation) bool { return c.Location == "basic" })
+	})
+}
+
 // LoginMethodCount is the number of ways a browser with no credential
 // can sign in: SAML, Basic, and one per JWT source with browser login.
 // More than one means the user is shown a picker.
@@ -736,7 +747,13 @@ func (j *JWTSource) validate() error {
 
 	for i, c := range j.Credentials {
 		if !allowedCredentialLocations[c.Location] {
-			return fmt.Errorf("credentials[%d]: location %q must be one of header, cookie, query", i, c.Location)
+			return fmt.Errorf("credentials[%d]: location %q must be one of header, cookie, query, basic", i, c.Location)
+		}
+		if c.Location == "basic" {
+			if c.Name != "" || c.Prefix != "" {
+				return fmt.Errorf("credentials[%d]: location basic takes no name or prefix", i)
+			}
+			continue
 		}
 		if c.Name == "" {
 			return fmt.Errorf("credentials[%d]: name is required", i)
@@ -915,7 +932,7 @@ func (s *SAMLSource) validate() error {
 // like they do in any other field (see interpolate.go).
 type BasicSource struct {
 	Disabled bool        `yaml:"disabled,omitempty"` // default false; the same "stage it without going live" switch JWT/SAML sources have
-	Realm    string      `yaml:"realm,omitempty"`    // defaults to defaultBasicRealm; user-visible in a browser's login dialog
+	Realm    string      `yaml:"realm,omitempty"`    // defaults to DefaultBasicRealm; user-visible in a browser's login dialog
 	Users    []BasicUser `yaml:"users"`              // required, at least one — a source that could never authenticate anyone is a config error, not a silent deny-all
 }
 
@@ -928,7 +945,7 @@ type BasicUser struct {
 // applyDefaults fills zero-value fields.
 func (b *BasicSource) applyDefaults() {
 	if b.Realm == "" {
-		b.Realm = defaultBasicRealm
+		b.Realm = DefaultBasicRealm
 	}
 }
 
@@ -1003,7 +1020,7 @@ func validateRealm(realm string) error {
 // is its SessionCookie instead, set by the proxy's own ACS flow rather
 // than looked up in an arbitrary request.
 type CredentialLocation struct {
-	Location string `yaml:"location"`         // "header" | "cookie" | "query"
-	Name     string `yaml:"name"`             // header/cookie/query-param name, e.g. "Authorization"
+	Location string `yaml:"location"`         // "header" | "cookie" | "query" | "basic" (the password of an Authorization: Basic credential)
+	Name     string `yaml:"name"`             // header/cookie/query-param name, e.g. "Authorization"; not for basic
 	Prefix   string `yaml:"prefix,omitempty"` // stripped before parsing, e.g. "Bearer " — header-only in practice
 }

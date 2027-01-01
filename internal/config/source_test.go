@@ -359,7 +359,7 @@ func TestResolve_BasicJSONFieldOverride_NoFile(t *testing.T) {
 	require.NotNil(t, src.Config)
 	require.NotNil(t, src.Config.Inbound.Auth.Basic)
 	assert.True(t, src.Config.Inbound.Auth.BasicEnabled())
-	assert.Equal(t, defaultBasicRealm, src.Config.Inbound.Auth.Basic.Realm, "defaults still apply to a JSON-provided source")
+	assert.Equal(t, DefaultBasicRealm, src.Config.Inbound.Auth.Basic.Realm, "defaults still apply to a JSON-provided source")
 	assert.Equal(t, "alice", src.Config.Inbound.Auth.Basic.Users[0].Username)
 }
 
