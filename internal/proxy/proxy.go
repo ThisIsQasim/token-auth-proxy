@@ -35,8 +35,20 @@ func New(source ConfigSource, logger *slog.Logger, transport http.RoundTripper) 
 
 	return &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.SetURL(source.Current().TargetURL())
+			cfg := source.Current()
+			pr.SetURL(cfg.TargetURL())
+			if !cfg.TrustForwardedHeaders {
+				pr.SetXForwarded()
+				return
+			}
+			// SetXForwarded adds to this one and replaces the others.
+			pr.Out.Header["X-Forwarded-For"] = pr.In.Header["X-Forwarded-For"]
 			pr.SetXForwarded()
+			for _, name := range []string{"X-Forwarded-Host", "X-Forwarded-Proto"} {
+				if v := pr.In.Header.Get(name); v != "" {
+					pr.Out.Header.Set(name, v)
+				}
+			}
 		},
 		Transport: transport,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {

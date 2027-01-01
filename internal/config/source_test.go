@@ -387,3 +387,15 @@ func TestResolve_JSONFieldOverride_CACert(t *testing.T) {
 	require.Len(t, src.Config.Inbound.Auth.JWT, 1)
 	assert.Equal(t, caPEM, src.Config.Inbound.Auth.JWT[0].CACert)
 }
+
+func TestTrustForwardedHeaders_FromEnv(t *testing.T) {
+	t.Setenv("TAP_TARGET", "http://backend")
+	cfg, err := loadLayered("", newFlagSet(t))
+	require.NoError(t, err)
+	assert.False(t, cfg.TrustForwardedHeaders)
+
+	t.Setenv("TAP_TRUST_FORWARDED_HEADERS", "true")
+	cfg, err = loadLayered("", newFlagSet(t))
+	require.NoError(t, err)
+	assert.True(t, cfg.TrustForwardedHeaders)
+}

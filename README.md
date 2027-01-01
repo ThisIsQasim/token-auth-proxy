@@ -57,6 +57,7 @@ for the file form:
 | `--config` | `TAP_CONFIG` | *(n/a — this selects the file itself)* | — |
 | `--target` | `TAP_TARGET` | `target` | *(required if `--config` isn't set)* |
 | `--target-ca-cert` | `TAP_TARGET_CA_CERT` | `target_ca_cert` | *(none: the system roots verify an `https` target)* |
+| `--trust-forwarded-headers` | `TAP_TRUST_FORWARDED_HEADERS` | `trust_forwarded_headers` | `false` |
 | `--listen-addr` | `TAP_LISTEN_ADDR` | `listen_addr` | `:8080` |
 | `--timeout-read-header` | `TAP_TIMEOUT_READ_HEADER` | `timeouts.read_header` | `5s` |
 | `--timeout-read` | `TAP_TIMEOUT_READ` | `timeouts.read` | `30s` |
@@ -87,6 +88,14 @@ that PEM base64 encoded; in YAML `target_ca_cert: "${file:/path/to/ca.crt}"`). I
 wrong bundle fails the connection instead of quietly falling back to public trust. The
 server name is still verified against the certificate. It only applies to an `https`
 target, and is read at startup: changing it needs a restart.
+
+**Behind a gateway that ends TLS.** The backend is told how each request came in through
+`X-Forwarded-For`, `X-Forwarded-Host` and `X-Forwarded-Proto`. The proxy sets these itself,
+so behind such a gateway the backend hears `http` and may build links that start with it, as
+a container registry does for uploads. Set `trust_forwarded_headers: true` to keep the
+gateway's host and scheme and add to its `X-Forwarded-For`. Only do so when nothing but the
+gateway can reach the proxy, or when the backend doesn't rely on them, since any client can
+send these headers.
 
 ### Value references (`${env:...}` / `${file:...}`)
 

@@ -266,6 +266,10 @@ docker login registry.example.com -u token --password-stdin < token.jwt
 docker push registry.example.com/my-app:1.0
 ```
 
+Behind a gateway that ends TLS, also set `trust_forwarded_headers: true`, or the
+registry sends uploads to an `http` address. Raise `timeouts.read` and
+`timeouts.write` if a large layer can take longer than 30 seconds.
+
 `docker login` saves the token, so log in again once it has expired. It
 can't be combined with `inbound.auth.basic`.
 

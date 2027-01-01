@@ -55,6 +55,12 @@ type Config struct {
 	// read once at startup with the transport, like ListenAddr and Timeouts.
 	TargetCACert string `yaml:"target_ca_cert,omitempty"`
 
+	// TrustForwardedHeaders keeps the X-Forwarded-Host and -Proto a request
+	// arrives with and adds to its X-Forwarded-For, instead of replacing all
+	// three. For a proxy that only a gateway can reach: anyone else could
+	// make them up.
+	TrustForwardedHeaders bool `yaml:"trust_forwarded_headers,omitempty"`
+
 	Timeouts TimeoutConfig  `yaml:"timeouts,omitempty"`
 	Inbound  InboundConfig  `yaml:"inbound,omitempty"`
 	Outbound OutboundConfig `yaml:"outbound,omitempty"`

@@ -247,3 +247,38 @@ func TestBuildTransport_TargetCACert(t *testing.T) {
 		assert.Equal(t, http.StatusBadGateway, rec.Code)
 	})
 }
+
+func TestProxy_ForwardedHeaders(t *testing.T) {
+	var got http.Header
+	backend := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = r.Header }))
+	defer backend.Close()
+
+	for _, tc := range []struct {
+		name             string
+		trust, gateway   bool
+		from, host, prot string
+	}{
+		{"replaced by default", false, true, "192.0.2.1", "proxy.internal", "http"},
+		{"kept when trusted", true, true, "203.0.113.9, 192.0.2.1", "app.example.com", "https"},
+		{"set when trusted but absent", true, false, "192.0.2.1", "proxy.internal", "http"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{ListenAddr: ":0", Target: backend.URL, TrustForwardedHeaders: tc.trust}
+			require.NoError(t, cfg.Validate())
+			source := &fakeSource{tb: t}
+			source.current.Store(cfg)
+
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://proxy.internal/", nil)
+			if tc.gateway {
+				req.Header.Set("X-Forwarded-For", "203.0.113.9")
+				req.Header.Set("X-Forwarded-Host", "app.example.com")
+				req.Header.Set("X-Forwarded-Proto", "https")
+			}
+			New(source, testLogger(), testTransport()).ServeHTTP(httptest.NewRecorder(), req)
+
+			assert.Equal(t, tc.from, got.Get("X-Forwarded-For"))
+			assert.Equal(t, tc.host, got.Get("X-Forwarded-Host"))
+			assert.Equal(t, tc.prot, got.Get("X-Forwarded-Proto"))
+		})
+	}
+}

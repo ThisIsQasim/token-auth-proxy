@@ -42,6 +42,8 @@ var fieldSpecs = []fieldSpec{
 		usage: "backend URL to forward every request to (env TAP_TARGET); required if --config is not set"},
 	{koanfKey: "target_ca_cert", flagName: "target-ca-cert", envName: "TARGET_CA_CERT",
 		usage: "PEM (or base64 PEM) CA bundle that verifies an https target, replacing the system roots for it (env TAP_TARGET_CA_CERT)"},
+	{koanfKey: "trust_forwarded_headers", flagName: "trust-forwarded-headers", envName: "TRUST_FORWARDED_HEADERS",
+		usage: "true keeps the X-Forwarded-* headers of the gateway in front (env TAP_TRUST_FORWARDED_HEADERS)"},
 	{koanfKey: "timeouts.read_header", flagName: "timeout-read-header", envName: "TIMEOUT_READ_HEADER",
 		usage: "response header read timeout (env TAP_TIMEOUT_READ_HEADER)", duration: true},
 	{koanfKey: "timeouts.read", flagName: "timeout-read", envName: "TIMEOUT_READ",
@@ -176,7 +178,7 @@ func decode(k *koanf.Koanf) (*Config, error) {
 }
 
 // rootKeys are the top-level config keys. "config" is the --config flag's own.
-var rootKeys = []string{"config", "listen_addr", "target", "target_ca_cert", "timeouts", "inbound", "outbound", "acl"}
+var rootKeys = []string{"config", "listen_addr", "target", "target_ca_cert", "trust_forwarded_headers", "timeouts", "inbound", "outbound", "acl"}
 
 // checkOutboundKeys refuses unknown top-level keys and unknown keys under
 // outbound, which the main decode ignores: a mistyped outbound or
